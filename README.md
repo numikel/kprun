@@ -98,6 +98,13 @@ Open a **new terminal**, then verify:
 kprun --version
 ```
 
+### Cargo (crates.io)
+
+```bash
+cargo install kprun
+kprun --version
+```
+
 ### Pre-built binaries
 
 Download from [GitHub Releases](https://github.com/numikel/kprun/releases) (after the first tag):
@@ -1320,7 +1327,13 @@ git tag vX.Y.Z
 git push origin main --tags
 ```
 
-CI validates the changelog file and version match, builds release binaries for five targets, and publishes a GitHub Release whose body comes from [docs/changelogs/vX.Y.Z.md](docs/changelogs/).
+In Windows PowerShell 5.1 (no `&&`):
+
+```powershell
+git tag vX.Y.Z; if ($LASTEXITCODE -eq 0) { git push origin main --tags }
+```
+
+The `release.yml` workflow validates the changelog file and version pins (`[workspace.package]` and `[workspace.dependencies].kprun-core`), runs `fmt`, `clippy`, `nextest`, and `cargo audit`, builds release binaries for five targets, publishes a GitHub Release whose body comes from [docs/changelogs/vX.Y.Z.md](docs/changelogs/), and then pauses for a required reviewer of the `release` environment to approve publishing `kprun-core` and `kprun` to crates.io via Trusted Publishing (OIDC, no stored token).
 
 ## Contributing
 

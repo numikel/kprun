@@ -123,7 +123,11 @@ jobs:
             echo "Cargo.toml version unchanged — skip changelog check"
             exit 0
           fi
-          new_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          new_version="$(awk '/^\[/{s=$0} s=="[workspace.package]" && /^version *=/{gsub(/.*= *"|".*/,""); print; exit}' Cargo.toml)"
+          if ! grep -qF "kprun-core = { version = \"${new_version}\"" Cargo.toml; then
+            echo "ERROR: Cargo.toml [workspace.package] version bumped to ${new_version} but [workspace.dependencies] does not pin kprun-core to \"${new_version}\""
+            exit 1
+          fi
           changelog="docs/changelogs/v${new_version}.md"
           if git diff --name-only "$base" "$head" | grep -Fxq "$changelog"; then
             echo "Found $changelog in PR"

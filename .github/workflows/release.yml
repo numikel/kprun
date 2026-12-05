@@ -1,3 +1,11 @@
+# Builds cross-platform binaries, publishes a GitHub Release, and publishes
+# both workspace crates (`kprun-core`, `kprun`) to crates.io from a pushed `v*` tag.
+#
+# Crates.io auth uses Trusted Publishing (OIDC): no token is stored anywhere. The identity
+# crates.io trusts is the tuple owner/repository/workflow file name/environment, so renaming
+# this file or the `release` environment means updating both crates on crates.io too.
+# Docs: https://crates.io/docs/trusted-publishing
+#       https://github.com/rust-lang/crates-io-auth-action
 name: Release
 
 on:
@@ -20,18 +28,69 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Parse version from tag
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       - name: Require per-version changelog
         run: test -f "docs/changelogs/v${VERSION}.md"
       - name: Require version match
         run: |
           set -euo pipefail
-          cargo_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
-          if [ "$cargo_version" != "$VERSION" ]; then
-            echo "ERROR: Cargo.toml version ($cargo_version) != tag ($VERSION)"
+          ws_version="$(awk '/^\[/{s=$0} s=="[workspace.package]" && /^version *=/{gsub(/.*= *"|".*/,""); print; exit}' Cargo.toml)"
+          echo "tag=${VERSION} workspace=${ws_version}"
+          if [ -z "$ws_version" ] || [ "$ws_version" != "$VERSION" ]; then
+            echo "::error::tag v${VERSION} does not match version = \"${ws_version}\" in [workspace.package] of Cargo.toml"
+            exit 1
+          fi
+          # Internal crates pin each other in [workspace.dependencies]; a missed bump there
+          # would publish `kprun` depending on the previous release of `kprun-core`.
+          if ! grep -qF "kprun-core = { version = \"${VERSION}\"" Cargo.toml; then
+            echo "::error::[workspace.dependencies] does not pin kprun-core to version \"${VERSION}\""
             exit 1
           fi
           echo "Version OK: $VERSION"
+
+  gates:
+    name: Gates (${{ matrix.os }})
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-nextest@0.9.138
+          fallback: none
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo nextest run --all-features --no-fail-fast
+
+  audit:
+    name: Security audit
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-audit@0.22.2
+          # Prebuilt release binary or nothing: never build the tool from source.
+          fallback: none
+      - name: Run cargo audit
+        run: cargo audit
 
   build:
     name: Build ${{ matrix.target }}
@@ -109,7 +168,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: build
+    needs: [build, gates, audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,7 +179,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Parse version from tag
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
       - name: Download artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -165,3 +224,25 @@ jobs:
           generate_release_notes: false
           files: |
             release/*
+
+  publish:
+    name: Publish to crates.io
+    needs: [validate, gates, audit, release]
+    runs-on: ubuntu-latest
+    # Waits here until a required reviewer of the `release` environment approves the run.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # `cargo publish --workspace` needs Cargo 1.90 or newer; pinned toolchain 1.100.1 exceeds it.
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: 1.100.1
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish workspace crates
+        run: cargo publish --workspace
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

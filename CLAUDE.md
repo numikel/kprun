@@ -129,6 +129,6 @@ Two-crate Cargo workspace:
 
 ## Release process
 
-Tag `vX.Y.Z` and push; CI validates that `docs/changelogs/vX.Y.Z.md` exists and the version matches `Cargo.toml`, then builds cross-platform binaries and publishes a GitHub Release.
+Tag `vX.Y.Z` and push; `release.yml` validates that `docs/changelogs/vX.Y.Z.md` exists and that both `[workspace.package].version` and `[workspace.dependencies].kprun-core` match the tag, runs `gates` (fmt/clippy/nextest) and `cargo audit`, builds cross-platform binaries, publishes the GitHub Release, and pauses at the `release` environment for approval before publishing `kprun-core` and `kprun` to crates.io via Trusted Publishing (OIDC).
 
-Version is defined once in the workspace root `Cargo.toml` (`[workspace.package] version`).
+Version is defined in two places in the workspace root `Cargo.toml` (`[workspace.package].version` and `[workspace.dependencies].kprun-core`); both must be bumped together along with `Cargo.lock`.

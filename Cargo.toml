@@ -7,8 +7,13 @@ version = "0.8.0"
 edition = "2021"
 rust-version = "1.100.1"
 license = "MIT"
+repository = "https://github.com/numikel/kprun"
+homepage = "https://kprun.michalsk.pl/"
+keywords = ["keepass", "secrets", "mcp", "cli", "env"]
 
 [workspace.dependencies]
+# Release bump: change `version` here and in [workspace.package]; crates inherit both.
+kprun-core = { version = "0.8.0", path = "crates/kprun-core" }
 keepass = { version = "0.18.5", features = ["save_kdbx4"] }
 rust-argon2 = "3.0"
 keyring = { version = "4.1.2", features = ["v1"] }  # v1 is default; explicit for clarity
