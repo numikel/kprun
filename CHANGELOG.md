@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-05
+
+See [docs/changelogs/v0.8.0.md](docs/changelogs/v0.8.0.md) for details.
+
+### Changed
+
+- MSRV raised from 1.89.0 to 1.100.1 (CI and release toolchains updated accordingly).
+- Dependency updates: keepass 0.18.5, sha2 0.11.3, clap 4.6.10, libc 0.2.191 (Unix dev-dependency), which 8.0.7; GitHub Actions install-action, action-gh-release.
+- `Vault::save` normalizes KDBX4.0 headers to KDBX4.1 via `keepass::Database::upgrade()` and refuses to downgrade newer KDBX4 minor versions.
+
+### Security
+
+- Transitive dependency updates fix event-listener 5.4.2 (RUSTSEC-2026-0221), rustix 1.1.6 (RUSTSEC-2026-0486), and yanked crates (async-executor 1.14.1, chacha20 0.10.2, pin-project-lite 0.2.19).
+
 ## [0.7.7] - 2026-11-23
 
 See [docs/changelogs/v0.7.7.md](docs/changelogs/v0.7.7.md) for details.
