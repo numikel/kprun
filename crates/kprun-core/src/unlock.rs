@@ -423,6 +423,36 @@ mod tests {
         assert!(account["master:".len()..].starts_with(&vault_id(p)));
     }
 
+    /// Pin the SHA-256 + lowercase-hex encoding against NIST FIPS 180-4
+    /// known-answer vectors so dependency upgrades cannot silently alter
+    /// keychain account names or `vault_id` prefixes.
+    #[test]
+    fn sha256_hex_matches_nist_known_answer_vector() {
+        use sha2::{Digest, Sha256};
+
+        let digest_abc = hex(&Sha256::digest(b"abc"));
+        assert_eq!(digest_abc.len(), 64);
+        assert_eq!(
+            digest_abc,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(&digest_abc[..16], "ba7816bf8f01cfea");
+
+        let digest_empty = hex(&Sha256::digest(b""));
+        assert_eq!(
+            digest_empty,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        // Verify `keychain_account` and `vault_id` derive from the same
+        // SHA-256 + hex pipeline on the lexically absolutized path.
+        let p = Path::new("known-answer.kdbx");
+        let abs = std::path::absolute(p).unwrap();
+        let expected = hex(&Sha256::digest(abs.to_string_lossy().as_bytes()));
+        assert_eq!(keychain_account(p), format!("master:{expected}"));
+        assert_eq!(vault_id(p), &expected[..16]);
+    }
+
     #[test]
     fn keychain_account_is_stable_across_file_existence() {
         // The whole point of the lexical digest: `reveal-master` and `deinit`

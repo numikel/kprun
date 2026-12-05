@@ -157,6 +157,32 @@ mod tests {
         assert_eq!(a.db_id, b.db_id);
     }
 
+    /// Pin the serialized `ts` format contract (`%Y-%m-%dT%H:%M:%S%z`) so
+    /// downstream log parsers and `chrono` upgrades preserve exact output.
+    #[test]
+    fn written_timestamp_matches_expected_format_contract() {
+        let dir = tempdir().unwrap();
+        let log = dir.path().join("access.log");
+        let cfg = Config::from_env_overrides(None, None, Some(log.clone()));
+        log_access(
+            &cfg,
+            &AuditRecord::new(
+                Path::new("/db.kdbx"),
+                vec!["openai".into()],
+                vec!["OPENAI_API_KEY".into()],
+                None,
+            ),
+        )
+        .unwrap();
+        let content = std::fs::read_to_string(&log).unwrap();
+        let record: serde_json::Value =
+            serde_json::from_str(content.lines().next().unwrap()).unwrap();
+        let ts = record["ts"].as_str().unwrap();
+        let parsed = chrono::DateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S%z")
+            .unwrap_or_else(|e| panic!("timestamp '{ts}' failed to parse: {e}"));
+        assert_eq!(parsed.format("%Y-%m-%dT%H:%M:%S%z").to_string(), ts);
+    }
+
     #[test]
     fn rotate_if_needed_below_threshold_is_noop() {
         let dir = tempdir().unwrap();
