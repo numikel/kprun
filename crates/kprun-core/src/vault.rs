@@ -265,7 +265,7 @@ impl Vault {
 
     pub fn save(&mut self, key: VaultKey) -> Result<()> {
         self.require_rw()?;
-        prepare_for_save(&mut self.db);
+        prepare_for_save(&mut self.db)?;
         let mut tmp =
             tempfile::NamedTempFile::new_in(self.path.parent().unwrap_or_else(|| Path::new(".")))?;
         self.db
@@ -310,7 +310,7 @@ fn map_save_error(e: keepass::db::DatabaseSaveError) -> KprunError {
     use keepass::db::DatabaseSaveError;
 
     match e {
-        DatabaseSaveError::UnsupportedVersion => KprunError::Other(
+        DatabaseSaveError::UnsupportedVersion(_) => KprunError::Other(
             "vault format is read-only (legacy KDBX3/KDBX4.0); upgrade with KeePassXC or re-init"
                 .into(),
         ),
@@ -321,22 +321,17 @@ fn map_save_error(e: keepass::db::DatabaseSaveError) -> KprunError {
     }
 }
 
-/// KDBX minor version required by keepass-rs when saving (see keepass `dump_kdbx4`).
-const KDBX4_SAVE_MINOR_VERSION: u16 = 1;
-
 /// Normalize legacy vault headers so keepass-rs can persist changes (KDBX4.1 only).
-fn prepare_for_save(db: &mut Database) {
+fn prepare_for_save(db: &mut Database) -> Result<()> {
     use keepass::config::{DatabaseConfig, DatabaseVersion};
 
     match db.config.version {
-        DatabaseVersion::KDB4(KDBX4_SAVE_MINOR_VERSION) => {}
-        DatabaseVersion::KDB4(_) => {
-            db.config.version = DatabaseVersion::KDB4(KDBX4_SAVE_MINOR_VERSION);
-        }
+        DatabaseVersion::KDB4(_) => db.upgrade().map_err(|e| KprunError::Other(e.to_string())),
         DatabaseVersion::KDB3(_) => {
             db.config = DatabaseConfig::default();
+            Ok(())
         }
-        _ => {}
+        _ => Ok(()),
     }
 }
 
@@ -757,15 +752,60 @@ mod tests {
 
     #[test]
     fn map_save_error_unsupported_version_suggests_upgrade() {
+        use keepass::config::DatabaseVersion;
         use keepass::db::DatabaseSaveError;
 
-        let err = map_save_error(DatabaseSaveError::UnsupportedVersion);
+        let err = map_save_error(DatabaseSaveError::UnsupportedVersion(
+            DatabaseVersion::KDB3(1),
+        ));
         match err {
             KprunError::Other(msg) => {
                 assert!(msg.contains("upgrade with KeePassXC or re-init"), "{msg}");
             }
             other => panic!("expected KprunError::Other, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn newer_kdbx4_minor_refuses_downgrade_on_save() {
+        use keepass::config::DatabaseVersion;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("future.kdbx");
+        let key = password_key(test_vault_password());
+        create_vault(&path, key.clone(), "kprun").unwrap();
+        let on_disk_before = std::fs::read(&path).unwrap();
+
+        let mut vault = open_vault(&path, key.clone(), OpenMode::ReadWrite).unwrap();
+        vault.db.config.version = DatabaseVersion::KDB4(2);
+
+        let err = vault.save(key.clone()).unwrap_err();
+        match err {
+            KprunError::Other(msg) => {
+                assert!(
+                    msg.contains("KDBX4.2")
+                        && msg.contains("KDBX4.1")
+                        && msg.contains("not supported"),
+                    "unexpected error message: {msg}"
+                );
+            }
+            other => panic!("expected KprunError::Other, got {other:?}"),
+        }
+
+        // The existing vault on disk must remain intact and still openable.
+        assert_eq!(std::fs::read(&path).unwrap(), on_disk_before);
+        open_vault(&path, key, OpenMode::ReadOnly).unwrap();
+    }
+
+    #[test]
+    fn kdbx3_prepare_for_save_resets_to_kdbx41_config() {
+        use keepass::config::{DatabaseConfig, DatabaseVersion};
+
+        let mut db = Database::new();
+        db.config.version = DatabaseVersion::KDB3(1);
+        prepare_for_save(&mut db).unwrap();
+        assert_eq!(db.config, DatabaseConfig::default());
+        assert_eq!(db.config.version, DatabaseVersion::KDB4(1));
     }
 
     #[test]
