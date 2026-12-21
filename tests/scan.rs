@@ -236,6 +236,47 @@ fn json_findings_omit_absent_fields() {
 }
 
 #[test]
+fn json_history_finding_and_report_pin_exact_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_repo(tmp.path());
+    let secret = "AKIA".to_string() + &"M".repeat(16);
+    std::fs::write(tmp.path().join("deploy.sh"), format!("KEY={secret}\n")).unwrap();
+    commit_all(tmp.path(), "add secret");
+    std::fs::write(tmp.path().join("deploy.sh"), "KEY=redacted\n").unwrap();
+    commit_all(tmp.path(), "remove secret");
+
+    let mut cmd = scan_cmd(tmp.path());
+    cmd.args(["--history", "--json"]);
+    let assert = cmd.assert().code(1);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+
+    let sorted_keys = |obj: &serde_json::Value| -> Vec<String> {
+        let mut keys: Vec<String> = obj.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+
+    assert_eq!(sorted_keys(&v), ["findings", "stats", "version"]);
+    assert_eq!(
+        sorted_keys(&v["stats"]),
+        ["files_scanned", "files_skipped", "history_commits"]
+    );
+
+    let history_finding = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["origin"] == "history")
+        .expect("expected a history finding");
+    assert_eq!(
+        sorted_keys(history_finding),
+        ["commit", "kind", "masked", "origin", "path", "pattern"]
+    );
+    assert!(!stdout.contains(&secret));
+}
+
+#[test]
 fn json_output_on_clean_repo_has_empty_findings_and_exit_zero() {
     let tmp = tempfile::tempdir().unwrap();
     init_repo(tmp.path());

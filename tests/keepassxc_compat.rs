@@ -346,3 +346,62 @@ fn password_plus_keyfile_vault_requires_both() {
         .stdout("")
         .stderr("error: failed to open vault: Incorrect key\n");
 }
+
+// --- keepass-rs upstream regression fixtures (#406 / #407) -------------------
+
+fn fixture_copy(dir: &Path, filename: &str) -> PathBuf {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/golden")
+        .join(filename);
+    let dst = dir.join(filename);
+    std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("fixture {filename} missing: {e}"));
+    dst
+}
+
+#[test]
+fn reads_protected_fields_placed_after_history() {
+    // Regression test for sseemayer/keepass-rs#407: protected custom fields
+    // placed after <History> must be decrypted in document keystream order.
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture_copy(dir.path(), "kprun-fields-after-history.kdbx");
+
+    let out = kprun_cmd()
+        .env("KPRUN_DB", &db)
+        .env("KPRUN_TEST_MASTER", "demopass")
+        .args(["export", "--stdout", "--reveal"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let entry = value["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["title"].as_str() == Some("Changed entry"))
+        .unwrap_or_else(|| panic!("entry 'Changed entry' missing from export: {value}"));
+    assert_eq!(entry["keys"]["PIN"].as_str(), Some("1234"));
+    assert_eq!(entry["keys"]["Recovery code"].as_str(), Some("abcd-efgh"));
+}
+
+#[test]
+fn opens_vault_with_empty_expiry_timestamp() {
+    // Regression test for sseemayer/keepass-rs#406: vaults containing an empty
+    // <ExpiryTime></ExpiryTime> element (as emitted by Passbolt) must open
+    // cleanly without panicking.
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture_copy(dir.path(), "kprun-empty-expiry.kdbx");
+
+    let value = export_all(&db);
+    let entry = value["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["title"].as_str() == Some("expiry-entry"))
+        .unwrap_or_else(|| panic!("entry 'expiry-entry' missing from export: {value}"));
+    assert_eq!(
+        entry["keys"]["TOKEN"].as_str(),
+        Some("survives-empty-expiry")
+    );
+}

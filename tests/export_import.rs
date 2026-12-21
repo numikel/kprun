@@ -381,3 +381,179 @@ fn export_writes_audit_record_for_every_run() {
     assert!(content.contains("GITHUB_TOKEN"));
     assert!(!content.contains("ghp_secret"));
 }
+
+#[test]
+fn export_and_reimport_json_preserves_special_chars_and_large_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_db = dir.path().join("src.kdbx");
+    let dst_db = dir.path().join("dst.kdbx");
+    let export_file = dir.path().join("export.json");
+
+    let special = "quote:\" slash:\\ tab:\t newline:\n bell:\u{0007} zażółć 🔑";
+    let large = "A".repeat(32 * 1024);
+
+    create_vault_with_entries(
+        &src_db,
+        &[("edge", &[("SPECIAL", special), ("LARGE", &large)])],
+    );
+
+    let first_export = kprun_cmd()
+        .envs(test_env(&src_db))
+        .args(["export", "--stdout", "--reveal"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    std::fs::write(&export_file, &first_export).unwrap();
+
+    let first_parsed: Value = serde_json::from_slice(&first_export).unwrap();
+    let first_keys = first_parsed["entries"][0]["keys"].as_object().unwrap();
+    assert_eq!(first_keys["SPECIAL"].as_str().unwrap(), special);
+    assert_eq!(first_keys["LARGE"].as_str().unwrap(), large);
+
+    create_vault_with_entries(&dst_db, &[]);
+    kprun_cmd()
+        .envs(test_env(&dst_db))
+        .args(["import", export_file.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let second_export = kprun_cmd()
+        .envs(test_env(&dst_db))
+        .args(["export", "--stdout", "--reveal"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let second_parsed: Value = serde_json::from_slice(&second_export).unwrap();
+    assert_eq!(second_parsed, first_parsed);
+}
+
+#[test]
+fn import_json_rejects_invalid_shapes_and_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("secrets.kdbx");
+    let import_file = dir.path().join("bad.json");
+    setup_multi_entry_vault(&db);
+
+    let cases: &[(&str, &str)] = &[
+        (
+            r#"{"entries":[{"title":"a","keys":{"K":123}}]}"#,
+            "must be a string value",
+        ),
+        (
+            r#"{"entries":[{"title":"a","keys":[1,2]}]}"#,
+            "keys must be an object, got [1,2]",
+        ),
+        ("{", "EOF while parsing"),
+        ("{}", "missing field `entries`"),
+        (r#"{"entries":[{"keys":{}}]}"#, "missing field `title`"),
+        (r#"{"entries":[{"title":"a"}]}"#, "missing field `keys`"),
+        (
+            r#"{"entries":[]}"#,
+            "import file contains no entries; refusing to replace vault",
+        ),
+    ];
+
+    for (payload, expected_err) in cases {
+        std::fs::write(&import_file, payload).unwrap();
+        kprun_cmd()
+            .envs(test_env(&db))
+            .args(["import", import_file.to_str().unwrap()])
+            .assert()
+            .code(1)
+            .stderr(predicates::str::contains(*expected_err));
+    }
+
+    // Vault must remain untouched after all rejected imports, including empty replace.
+    let list = kprun_cmd()
+        .envs(test_env(&db))
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let entries: Value = serde_json::from_slice(&list).unwrap();
+    let mut titles: Vec<&str> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].as_str().unwrap())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, vec!["github", "postgres"]);
+}
+
+#[test]
+fn list_json_pins_exact_schema_and_empty_array() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_db = dir.path().join("empty.kdbx");
+    create_vault_with_entries(&empty_db, &[]);
+
+    let empty_out = kprun_cmd()
+        .envs(test_env(&empty_db))
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let empty_text = String::from_utf8(empty_out).unwrap();
+    assert_eq!(empty_text.trim(), "[]");
+
+    let db = dir.path().join("populated.kdbx");
+    create_vault_with_entries(
+        &db,
+        &[
+            (
+                "github",
+                &[("GITHUB_TOKEN", "ghp_secret"), ("USER", "octo")],
+            ),
+            ("postgres", &[("DATABASE_URL", "postgres://local")]),
+        ],
+    );
+
+    let out = kprun_cmd()
+        .envs(test_env(&db))
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let parsed: Value = serde_json::from_slice(&out).unwrap();
+    let entries = parsed.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+
+    for entry in entries {
+        let mut obj_keys: Vec<&str> = entry
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        obj_keys.sort();
+        assert_eq!(obj_keys, vec!["keys", "title"]);
+    }
+
+    let keys_for = |title: &str| -> Vec<String> {
+        let entry = entries
+            .iter()
+            .find(|e| e["title"] == title)
+            .unwrap_or_else(|| panic!("missing entry {title}"));
+        let mut keys: Vec<String> = entry["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k.as_str().unwrap().to_string())
+            .collect();
+        keys.sort();
+        keys
+    };
+
+    assert_eq!(keys_for("github"), vec!["GITHUB_TOKEN", "USER"]);
+    assert_eq!(keys_for("postgres"), vec!["DATABASE_URL"]);
+}

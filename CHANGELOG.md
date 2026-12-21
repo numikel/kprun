@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-21
+
+See [docs/changelogs/v0.8.1.md](docs/changelogs/v0.8.1.md) for details.
+
+### Changed
+
+- Dependency updates: keepass 0.18.9, serde 1.0.230, serde_json 1.0.157, chrono 0.4.46, rand 0.10.5; GitHub Actions rust-cache, install-action v2.91.6, action-gh-release v3.1.0.
+- `Cargo.lock` re-pointed `windows-sys` 0.59.0 → 0.61.2 on five transitive crates on Windows.
+
+### Fixed
+
+- Protected fields placed after `<History>` no longer decrypt garbage (`keepass` 0.18.7, #407).
+- Empty `<ExpiryTime/>` timestamps no longer panic on open (`keepass` 0.18.7, #406).
+
+### Security
+
+- Replaces yanked `serde` / `serde_core` / `serde_derive` 1.0.229 with 1.0.230.
+
 ## [0.8.0] - 2026-12-05
 
 See [docs/changelogs/v0.8.0.md](docs/changelogs/v0.8.0.md) for details.

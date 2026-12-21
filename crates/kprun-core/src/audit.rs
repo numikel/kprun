@@ -184,6 +184,62 @@ mod tests {
     }
 
     #[test]
+    fn audit_record_pins_exact_json_keys_and_timestamp_shape() {
+        let dir = tempdir().unwrap();
+        let log = dir.path().join("access.log");
+        let cfg = Config::from_env_overrides(None, None, Some(log.clone()));
+        log_access(
+            &cfg,
+            &AuditRecord::new(
+                Path::new("/db.kdbx"),
+                vec!["openai".into()],
+                vec!["OPENAI_API_KEY".into()],
+                None,
+            ),
+        )
+        .unwrap();
+        let content = std::fs::read_to_string(&log).unwrap();
+        let record: serde_json::Value =
+            serde_json::from_str(content.lines().next().unwrap()).unwrap();
+
+        let obj = record
+            .as_object()
+            .expect("audit record must be a JSON object");
+        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["command", "db_id", "entries", "injected_keys", "pid", "ts"]
+        );
+        assert!(
+            record["command"].is_null(),
+            "command must be serialized as null"
+        );
+
+        let ts = record["ts"].as_str().unwrap();
+        let bytes = ts.as_bytes();
+        assert_eq!(ts.len(), 24, "unexpected timestamp length for '{ts}'");
+        assert_eq!(bytes[4], b'-');
+        assert_eq!(bytes[7], b'-');
+        assert_eq!(bytes[10], b'T');
+        assert_eq!(bytes[13], b':');
+        assert_eq!(bytes[16], b':');
+        assert!(
+            bytes[19] == b'+' || bytes[19] == b'-',
+            "expected '+' or '-' at byte 19 in '{ts}'"
+        );
+        for (i, &b) in bytes.iter().enumerate() {
+            if matches!(i, 4 | 7 | 10 | 13 | 16 | 19) {
+                continue;
+            }
+            assert!(
+                b.is_ascii_digit(),
+                "expected ASCII digit at byte {i} in '{ts}'"
+            );
+        }
+    }
+
+    #[test]
     fn rotate_if_needed_below_threshold_is_noop() {
         let dir = tempdir().unwrap();
         let log = dir.path().join("access.log");

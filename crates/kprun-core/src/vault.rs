@@ -831,4 +831,76 @@ mod tests {
         let err = map_save_error(DatabaseSaveError::Io(io_err));
         assert!(matches!(err, KprunError::Other(_)));
     }
+
+    #[test]
+    fn nested_groups_preserve_all_protected_values_on_reload() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("nested.kdbx");
+        let mut db = Database::new();
+
+        db.root_mut().add_group().edit(|parent| {
+            parent.name = "parent".into();
+            parent.add_entry().edit(|e| {
+                e.set_unprotected(fields::TITLE, "parent-entry");
+                e.set_protected(fields::PASSWORD, "p-pass");
+                e.set_protected("P_TOKEN", "p-secret");
+                e.set_unprotected("PLAIN", "p-plain");
+            });
+            parent.add_group().edit(|child| {
+                child.name = "child".into();
+                child.add_entry().edit(|e| {
+                    e.set_unprotected(fields::TITLE, "child-entry");
+                    e.set_protected(fields::PASSWORD, "c-pass");
+                    e.set_protected("C_FIRST", "c-one");
+                    e.set_protected("C_SECOND", "c-two");
+                });
+            });
+        });
+
+        db.root_mut().add_entry().edit(|e| {
+            e.set_unprotected(fields::TITLE, "root-entry");
+            e.set_protected("R_TOKEN", "r-secret");
+        });
+
+        let key = password_key(test_vault_password());
+        let mut file = std::fs::File::create(&path).unwrap();
+        db.save(&mut file, key.clone().into_inner()).unwrap();
+        drop(file);
+
+        let vault = open_vault(&path, key, OpenMode::ReadOnly).unwrap();
+
+        let parent_id = vault.find_entry_by_title("parent-entry").unwrap();
+        let parent_vals = vault.entry_custom_values(parent_id);
+        assert_eq!(
+            parent_vals.get("P_TOKEN").map(String::as_str),
+            Some("p-secret")
+        );
+        assert_eq!(
+            parent_vals.get("PLAIN").map(String::as_str),
+            Some("p-plain")
+        );
+        assert_eq!(
+            vault.db.entry(parent_id.0).unwrap().get_password(),
+            Some("p-pass")
+        );
+
+        let child_id = vault.find_entry_by_title("child-entry").unwrap();
+        let child_vals = vault.entry_custom_values(child_id);
+        assert_eq!(child_vals.get("C_FIRST").map(String::as_str), Some("c-one"));
+        assert_eq!(
+            child_vals.get("C_SECOND").map(String::as_str),
+            Some("c-two")
+        );
+        assert_eq!(
+            vault.db.entry(child_id.0).unwrap().get_password(),
+            Some("c-pass")
+        );
+
+        let root_id = vault.find_entry_by_title("root-entry").unwrap();
+        let root_vals = vault.entry_custom_values(root_id);
+        assert_eq!(
+            root_vals.get("R_TOKEN").map(String::as_str),
+            Some("r-secret")
+        );
+    }
 }
