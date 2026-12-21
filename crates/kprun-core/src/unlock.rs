@@ -271,15 +271,19 @@ pub fn keystore_has_master(db_path: &Path) -> bool {
     keystore_get(&keychain_account(db_path)).is_ok()
 }
 
+fn probe_account() -> String {
+    use rand::Rng;
+    let mut suffix = [0u8; 8];
+    rand::rng().fill_bytes(&mut suffix);
+    format!("probe:{}", hex(&suffix))
+}
+
 /// Round-trip set → get → delete on a throwaway `probe:<random>` account to
 /// verify the OS keychain works before creating a vault whose password only
 /// the keychain will know. The vault's own `master:<digest>` entry is never
 /// touched, so a stale entry is never disturbed.
 pub fn probe_keystore() -> Result<()> {
-    use rand::Rng;
-    let mut suffix = [0u8; 8];
-    rand::rng().fill_bytes(&mut suffix);
-    let account = format!("probe:{}", hex(&suffix));
+    let account = probe_account();
     keystore_set(&account, "kprun-probe")?;
     // Best-effort cleanup regardless of how the read went: a failed get/delete
     // must not `?`-propagate before the entry is removed, or every failed probe
@@ -646,6 +650,38 @@ mod tests {
         assert_eq!(kb.len(), 64);
         assert_ne!(ka, kb, "two keyfiles must never share key material");
         assert!(ka.iter().any(|&x| x != 0) && kb.iter().any(|&x| x != 0));
+    }
+
+    #[test]
+    fn probe_account_name_format_and_uniqueness() {
+        let a = probe_account();
+        let b = probe_account();
+        assert!(a.starts_with("probe:"));
+        assert_eq!(a.len(), 22);
+        assert!(a["probe:".len()..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn generated_keyfiles_have_unbiased_bits() {
+        let dir = tempfile::tempdir().unwrap();
+        let ones: u32 = (0..16)
+            .map(|i| {
+                let kf = dir.path().join(format!("kf-{i}.keyfile"));
+                generate_keyfile(&kf).unwrap();
+                std::fs::read(&kf)
+                    .unwrap()
+                    .into_iter()
+                    .map(u8::count_ones)
+                    .sum::<u32>()
+            })
+            .sum();
+        assert!(
+            (3696..=4496).contains(&ones),
+            "{ones} of 8192 generated keyfile bits set; expected ≈4096"
+        );
     }
 
     /// A generated keyfile is a working vault factor: it opens the vault it
