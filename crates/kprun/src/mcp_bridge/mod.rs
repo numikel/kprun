@@ -173,21 +173,28 @@ pub(crate) fn emit_rpc_error(frame: &str, message: &str) {
     emit_rpc_error_with_code(frame, -32603, message);
 }
 
-/// Same as `emit_rpc_error` with an explicit JSON-RPC error code.
-pub(crate) fn emit_rpc_error_with_code(frame: &str, code: i32, message: &str) {
+/// Build a JSON-RPC error frame string, returning `None` when the input is
+/// malformed, lacks an `id`, or is a notification (`id: null`).
+fn build_rpc_error_frame(frame: &str, code: i32, message: &str) -> Option<String> {
     let id = serde_json::from_str::<serde_json::Value>(frame)
         .ok()
-        .and_then(|v| v.get("id").cloned());
-    let Some(id) = id else { return };
+        .and_then(|v| v.get("id").cloned())?;
     if id.is_null() {
-        return;
+        return None;
     }
     let error = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": { "code": code, "message": message }
     });
-    write_frame(&error.to_string());
+    Some(error.to_string())
+}
+
+/// Same as `emit_rpc_error` with an explicit JSON-RPC error code.
+pub(crate) fn emit_rpc_error_with_code(frame: &str, code: i32, message: &str) {
+    if let Some(out) = build_rpc_error_frame(frame, code, message) {
+        write_frame(&out);
+    }
 }
 
 /// Redact a URL down to scheme + host: the resolved query string may carry
@@ -217,7 +224,7 @@ pub(crate) fn http_err(e: ureq::Error) -> KprunError {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_discover_probe, redact_url};
+    use super::{build_rpc_error_frame, is_discover_probe, redact_url};
 
     #[test]
     fn discover_probe_detected_only_for_requests() {
@@ -232,6 +239,31 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#
         ));
         assert!(!is_discover_probe("not json"));
+    }
+
+    #[test]
+    fn build_rpc_error_frame_handles_id_variants_and_escaping() {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "req-\"1\"\\ł",
+            "method": "initialize"
+        })
+        .to_string();
+        let message = "boom \"quoted\" \n line";
+        let out = build_rpc_error_frame(&req, -32603, message).expect("expected error frame");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&out).expect("output must be valid JSON");
+        assert_eq!(parsed["jsonrpc"], "2.0");
+        assert_eq!(parsed["id"], "req-\"1\"\\ł");
+        assert_eq!(parsed["error"]["code"], -32603);
+        assert_eq!(parsed["error"]["message"], message);
+
+        // id: null, missing id (notification), and malformed JSON return None.
+        assert!(build_rpc_error_frame(r#"{"jsonrpc":"2.0","id":null}"#, -32603, "err").is_none());
+        assert!(
+            build_rpc_error_frame(r#"{"jsonrpc":"2.0","method":"ping"}"#, -32603, "err").is_none()
+        );
+        assert!(build_rpc_error_frame("{not-json", -32603, "err").is_none());
     }
 
     #[test]
