@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-31
+
+See [docs/changelogs/v0.8.2.md](docs/changelogs/v0.8.2.md) for details.
+
+### Changed
+
+- Dependency updates: rpassword 8.0.0, ureq 3.6.1 (aws-lc-rs TLS provider), keepass 0.18.14, thiserror 2.0.28, libc 0.2.192 (Unix dev-dependency), serde_json 1.0.158; GitHub Actions rust-cache, install-action v2.91.14, action-gh-release v3.1.1.
+
+### Fixed
+
+- KDBX3 wrong-password opens report `Incorrect key` instead of a padding error (`keepass` 0.18.14, #417).
+- `kprun mcp` decodes mixed-case `Content-Encoding: GZIP` and `x-gzip` responses (`ureq` 3.6.1, #1256).
+
+### Security
+
+- Transitive dependency updates fix `zbus` 5.19.2 (RUSTSEC-2026-0724, RUSTSEC-2026-0740) and `zvariant` 5.15.2 (RUSTSEC-2026-0741).
+
 ## [0.8.1] - 2026-12-21
 
 See [docs/changelogs/v0.8.1.md](docs/changelogs/v0.8.1.md) for details.

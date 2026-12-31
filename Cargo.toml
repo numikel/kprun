@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/kprun-core", "crates/kprun"]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 rust-version = "1.100.1"
 license = "MIT"
@@ -13,15 +13,15 @@ keywords = ["keepass", "secrets", "mcp", "cli", "env"]
 
 [workspace.dependencies]
 # Release bump: change `version` here and in [workspace.package]; crates inherit both.
-kprun-core = { version = "0.8.1", path = "crates/kprun-core" }
-keepass = { version = "0.18.9", features = ["save_kdbx4"] }
+kprun-core = { version = "0.8.2", path = "crates/kprun-core" }
+keepass = { version = "0.18.14", features = ["save_kdbx4"] }
 rust-argon2 = "3.0"
 keyring = { version = "4.1.2", features = ["v1"] }  # v1 is default; explicit for clarity
 clap = { version = "4.6.1", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-rpassword = "7.5"
+rpassword = "8.0"
 chrono = { version = "0.4", features = ["serde"] }
 zeroize = "1.9"
 rand = "0.10"
@@ -30,7 +30,7 @@ tempfile = "3.27"
 sha2 = "0.11.3"
 assert_cmd = "2.0"
 predicates = "3.1"
-ureq = { version = "3.3", features = ["platform-verifier"] }
+ureq = { version = "3.6.1", features = ["platform-verifier"] }
 libc = "0.2"
 
 # Argon2id (64 MiB, t=3) is prohibitively slow unoptimized; tests create

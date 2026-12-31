@@ -361,3 +361,34 @@ fn ctrl_c_at_master_password_prompt_aborts_and_restores_terminal() {
     assert!(out.stdout.is_empty());
     assert_terminal_restored(&pty, before);
 }
+
+#[test]
+fn empty_master_password_at_prompt_fails_cleanly_and_restores_terminal() {
+    let fx = fixture();
+    let mut pty = open_pty();
+    let before = local_flags(pty.slave.as_raw_fd()) & WATCHED;
+    assert_eq!(before, WATCHED, "fresh pty must start in cooked mode");
+
+    let mut child = spawn_kprun_run(&pty, &fx);
+    wait_for_raw_mode(&pty, &mut child);
+    // Bare Enter submits an empty password.
+    type_keys(&mut pty, b"\r");
+    let (status, out) = wait_with_timeout(child, &mut pty);
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "empty master password must exit with code 1, got {status}; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !fx.marker.exists(),
+        "child must not run after empty password"
+    );
+    assert!(
+        !audit_written(&fx.audit_log),
+        "failed unlock disclosed nothing, so nothing may be audited"
+    );
+    assert!(out.stdout.is_empty());
+    assert_terminal_restored(&pty, before);
+}

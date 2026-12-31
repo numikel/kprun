@@ -146,13 +146,21 @@ mod keychain_unavailable {
     }
 
     /// Cause reported by the keyring backend when no secret service is reachable.
-    const BACKEND_CAUSE: &str =
-        "Platform failure: no secret service provider or dbus session found";
+    /// Since `zbus-secret-service-keyring-store` 1.0.1 / `secret-service` 5.2.0,
+    /// the underlying D-Bus connection failure is surfaced directly under
+    /// `Platform failure:`.
+    fn backend_cause(dir: &Path) -> String {
+        format!(
+            "Platform failure: zbus error: Failed to connect to address `unix:path={}`: No such file or directory (os error 2)",
+            dir.join("no-such-bus").display()
+        )
+    }
 
     #[test]
     fn quick_init_reports_keychain_cause_and_creates_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("secrets.kdbx");
+        let cause = backend_cause(dir.path());
 
         kprun_cmd()
             .envs(no_keychain_env(&db, dir.path()))
@@ -162,7 +170,7 @@ mod keychain_unavailable {
             .stdout("")
             .stderr(format!(
                 "Checking OS keychain availability\n\
-                 error: OS keychain unavailable ({BACKEND_CAUSE}). \
+                 error: OS keychain unavailable ({cause}). \
                  Run 'kprun init' to choose a password interactively.\n"
             ));
         assert!(!db.exists(), "no vault may be created without a keychain");
@@ -172,6 +180,7 @@ mod keychain_unavailable {
     fn reveal_master_reports_keychain_cause_with_hint() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("secrets.kdbx");
+        let cause = backend_cause(dir.path());
         create_vault_with_entries(&db, &[("demo", &[("K", "v")])]);
 
         kprun_cmd()
@@ -182,7 +191,7 @@ mod keychain_unavailable {
             .stdout("")
             .stderr(format!(
                 "error: OS keychain unavailable while reading the stored master password \
-                 ({BACKEND_CAUSE}). On headless Linux start/unlock a secret-service store; \
+                 ({cause}). On headless Linux start/unlock a secret-service store; \
                  on macOS approve the keychain access prompt. Vault: {}\n",
                 db.display()
             ));
@@ -192,6 +201,7 @@ mod keychain_unavailable {
     fn deinit_reports_keychain_cause() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("secrets.kdbx");
+        let cause = backend_cause(dir.path());
         create_vault_with_entries(&db, &[("demo", &[("K", "v")])]);
 
         kprun_cmd()
@@ -200,7 +210,7 @@ mod keychain_unavailable {
             .assert()
             .code(1)
             .stdout("")
-            .stderr(format!("error: {BACKEND_CAUSE}\n"));
+            .stderr(format!("error: {cause}\n"));
         assert!(db.exists(), "deinit without --delete-vault keeps the vault");
     }
 }
