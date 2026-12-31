@@ -63,6 +63,13 @@ pub enum MockResponse {
         headers: Vec<(String, String)>,
         chunks: Vec<String>,
     },
+    /// Raw bytes response with explicit headers (e.g. `Content-Encoding: GZIP`).
+    /// Honors keep-alive like `Json`.
+    Raw {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
 }
 
 pub struct MockServer {
@@ -163,6 +170,7 @@ fn handle_connection(
                 MockResponse::Json { .. }
                     | MockResponse::JsonChunked { .. }
                     | MockResponse::Empty { .. }
+                    | MockResponse::Raw { .. }
             );
         write_response(&mut stream, response, reusable);
         if !reusable {
@@ -303,6 +311,22 @@ fn write_response(stream: &mut TcpStream, response: MockResponse, keep_alive: bo
                 let _ = stream.flush();
             }
             let _ = stream.write_all(b"0\r\n\r\n");
+        }
+        MockResponse::Raw {
+            status,
+            headers,
+            body,
+        } => {
+            let mut head = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: {connection}\r\n",
+                body.len()
+            );
+            for (name, value) in headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            head.push_str("\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
         }
         MockResponse::SseChunked { status, chunks } => {
             let head = format!(

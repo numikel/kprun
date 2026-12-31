@@ -1722,3 +1722,88 @@ fn json_response_over_body_limit_emits_jsonrpc_error_and_bridge_survives() {
     assert_eq!(error_frame["error"]["code"], -32603);
     assert!(lines[2].contains("\"id\":3"));
 }
+
+/// Minimal RFC 1952 gzip stream wrapping `data` in a single stored (uncompressed)
+/// RFC 1951 DEFLATE block so tests need no extra compression dev-dependency.
+fn gzip_stored(data: &[u8]) -> Vec<u8> {
+    assert!(data.len() <= u16::MAX as usize);
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc = !crc;
+
+    let len = data.len() as u16;
+    let mut out = Vec::with_capacity(10 + 5 + data.len() + 8);
+    out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+    out.push(0x01); // BFINAL=1, BTYPE=00 (stored)
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&(!len).to_le_bytes());
+    out.extend_from_slice(data);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
+}
+
+/// Regression test for ureq 3.6.1 (#1256): upstream responses carrying
+/// mixed-case `Content-Encoding: GZIP` or `x-gzip` must be decoded rather than
+/// forwarded as raw compressed bytes, and keep-alive connections stay reusable.
+#[test]
+fn gzip_mixed_case_and_x_gzip_responses_are_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("secrets.kdbx");
+    setup_vault(&db);
+
+    let list_gz = gzip_stored(LIST_RESULT.as_bytes());
+    let ping_gz = gzip_stored(PING_RESULT.as_bytes());
+    let server = MockServer::start_keep_alive(move |req| {
+        if req.method != "POST" {
+            return MockResponse::Empty {
+                status: 405,
+                headers: vec![],
+            };
+        }
+        if req.body.contains("\"initialize\"") {
+            init_response()
+        } else if req.body.contains("tools/list") {
+            MockResponse::Raw {
+                status: 200,
+                headers: vec![
+                    ("Content-Type".into(), "application/json".into()),
+                    ("Content-Encoding".into(), "GZIP".into()),
+                ],
+                body: list_gz.clone(),
+            }
+        } else {
+            MockResponse::Raw {
+                status: 200,
+                headers: vec![
+                    ("Content-Type".into(), "application/json".into()),
+                    ("Content-Encoding".into(), "x-gzip".into()),
+                ],
+                body: ping_gz.clone(),
+            }
+        }
+    });
+
+    let url = server.url("/mcp/");
+    let assert = kprun_cmd()
+        .envs(test_env(&db))
+        .args(mcp_args(&url, &[]))
+        .write_stdin(format!("{INIT}\n{LIST}\n{PING}\n"))
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![INIT_RESULT, LIST_RESULT, PING_RESULT]
+    );
+}

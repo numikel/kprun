@@ -903,4 +903,59 @@ mod tests {
             Some("r-secret")
         );
     }
+
+    /// Regression test for sseemayer/keepass-rs#417 (fixed in keepass 0.18.14):
+    /// opening a KDBX3 vault with a wrong password must report `Incorrect key`
+    /// rather than a PKCS#7 padding error.
+    #[test]
+    fn kdbx3_wrong_password_reports_incorrect_key_not_padding_error() {
+        fn push_field(buf: &mut Vec<u8>, id: u8, data: &[u8]) {
+            buf.push(id);
+            buf.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            buf.extend_from_slice(data);
+        }
+
+        let mut raw = Vec::new();
+        // KDBX3 magic + version 3.1
+        raw.extend_from_slice(&[0x03, 0xD9, 0xA2, 0x9A]);
+        raw.extend_from_slice(&[0x67, 0xFB, 0x4B, 0xB5]);
+        raw.extend_from_slice(&[0x01, 0x00, 0x03, 0x00]);
+        // AES-256 outer cipher UUID
+        push_field(
+            &mut raw,
+            2,
+            &[
+                0x31, 0xC1, 0xF2, 0xE6, 0xBF, 0x71, 0x43, 0x50, 0xBE, 0x58, 0x05, 0x21, 0x6A, 0xFC,
+                0x5A, 0xFF,
+            ],
+        );
+        push_field(&mut raw, 3, &0u32.to_le_bytes()); // Compression: None
+        push_field(&mut raw, 4, &[0x11; 32]); // MasterSeed
+        push_field(&mut raw, 5, &[0x22; 32]); // TransformSeed
+        push_field(&mut raw, 6, &1u64.to_le_bytes()); // TransformRounds = 1
+        push_field(&mut raw, 7, &[0x33; 16]); // EncryptionIV
+        push_field(&mut raw, 8, &[0x44; 32]); // ProtectedStreamKey
+        push_field(&mut raw, 9, &[0x55; 32]); // StreamStartBytes
+        push_field(&mut raw, 10, &2u32.to_le_bytes()); // InnerRandomStreamID: Salsa20
+        push_field(&mut raw, 0, &[0x0D, 0x0A, 0x0D, 0x0A]); // EndOfHeader
+
+        // 3 AES blocks of ciphertext (stream_start_bytes is 32 bytes + 1 block)
+        raw.extend_from_slice(&[0xAA; 48]);
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy-v3.kdbx");
+        std::fs::write(&path, &raw).unwrap();
+
+        for i in 0..8 {
+            let key = password_key(&format!("wrong-password-{i}"));
+            let err = open_vault(&path, key, OpenMode::ReadOnly)
+                .err()
+                .expect("wrong password must fail");
+            assert_eq!(
+                err.to_string(),
+                "failed to open vault: Incorrect key",
+                "attempt {i}: expected Incorrect key, got: {err}"
+            );
+        }
+    }
 }

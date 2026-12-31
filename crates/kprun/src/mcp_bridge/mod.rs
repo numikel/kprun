@@ -224,7 +224,11 @@ pub(crate) fn http_err(e: ureq::Error) -> KprunError {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_rpc_error_frame, is_discover_probe, redact_url};
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use super::{build_rpc_error_frame, http_err, is_discover_probe, platform_tls, redact_url};
 
     #[test]
     fn discover_probe_detected_only_for_requests() {
@@ -281,5 +285,55 @@ mod tests {
     #[test]
     fn redact_url_handles_missing_scheme() {
         assert_eq!(redact_url("no-scheme/path?x=SECRET"), "<invalid-url>");
+    }
+
+    #[test]
+    fn http_err_redacts_bad_uri_secrets() {
+        let err = http_err(ureq::Error::BadUri(
+            "https://example.test/mcp?token=SUPER_SECRET".into(),
+        ));
+        let msg = err.to_string();
+        assert!(!msg.contains("SUPER_SECRET"), "secret leaked: {msg}");
+        assert!(msg.contains("redacted"), "unexpected message: {msg}");
+    }
+
+    /// Characterization test pinning `platform_tls()` across TLS/crypto
+    /// provider transitions (`ring` -> `aws-lc-rs`, `rustls-platform-verifier`):
+    /// the configured agent must initialize its crypto provider and transmit a
+    /// TLS ClientHello record (`0x16 0x03 ...`) without panicking or failing
+    /// with a missing-provider error.
+    #[test]
+    fn platform_tls_initializes_provider_and_sends_client_hello() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut prefix = [0u8; 2];
+            let n = stream.read(&mut prefix).unwrap();
+            (n, prefix)
+        });
+
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(platform_tls())
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .into();
+        let err = agent
+            .get(&format!("https://{addr}/"))
+            .call()
+            .expect_err("mock listener closes without TLS ServerHello");
+        let msg = err.to_string();
+        assert!(
+            !msg.to_ascii_lowercase().contains("provider"),
+            "TLS crypto provider failed to initialize: {msg}"
+        );
+
+        let (n, prefix) = server.join().unwrap();
+        assert_eq!(n, 2, "expected TLS ClientHello bytes on wire");
+        // TLS record header: 0x16 = Handshake, 0x03 = SSL/TLS major version 3.
+        assert_eq!(prefix, [0x16, 0x03], "expected TLS Handshake record");
     }
 }
